@@ -647,7 +647,10 @@ impl State {
                 if !g("det").is_empty() {
                     agent.detail = g("det").to_string();
                 }
-                agent.set(Activity::Permission, now)
+                // Questions (and plan approval) also go through the permission system,
+                // but they are the agent asking you something, not a tool wanting access.
+                let asking = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
+                agent.set(if asking { Activity::Asking } else { Activity::Permission }, now)
             }
             "PreCompact" => agent.set(Activity::Compacting, now),
             "PostCompact" => agent.set(Activity::Thinking, now),
@@ -657,7 +660,7 @@ impl State {
                 agent.finish(Activity::Idle, now);
             }
             "Notification" => match g("nt") {
-                "permission_prompt" => agent.set(Activity::Permission, now),
+                "permission_prompt" if agent.activity != Activity::Asking => agent.set(Activity::Permission, now),
                 "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => agent.set(Activity::Asking, now),
                 "quota_auto_resume_fired" => agent.set(Activity::Thinking, now),
                 "quota_auto_resume_stale" | "quota_auto_resume_disabled" => agent.finish(Activity::Limit, now),
