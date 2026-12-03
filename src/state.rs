@@ -160,7 +160,7 @@ impl Activity {
         if has("browser") || has("chrome") || has("playwright") || has("puppeteer") {
             return Activity::Browser;
         }
-        if t.starts_with("mcp__") || tool == "Skill" {
+        if t.starts_with("mcp_") || tool == "Skill" {
             if any(&blob, DESIGN) {
                 return Activity::Design;
             }
@@ -378,6 +378,8 @@ pub struct Session {
     pub subs: Vec<Agent>,
     pub last_event: Instant,
     next_color: usize,
+    /// Which agent: "" (Claude Code), "codex", "gemini".
+    pub src: String,
     /// Agent-tool calls not yet matched to a SubagentStart: (type, description).
     pending: Vec<(String, String)>,
 }
@@ -399,9 +401,35 @@ impl Session {
     }
 }
 
+/// One rate-limit window from the status line: % used (0-100) and reset time.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Window {
+    pub used: f32,
+    /// Unix seconds; 0 = unknown.
+    pub resets_at: u64,
+}
+
+impl Window {
+    /// None once the window has reset (the old number no longer applies).
+    pub fn live(self, now_unix: u64) -> Option<Window> {
+        if self.resets_at != 0 && now_unix >= self.resets_at {
+            None
+        } else {
+            Some(self)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Usage {
+    pub five: Option<Window>,
+    pub week: Option<Window>,
+}
+
 #[derive(Default)]
 pub struct State {
     pub sessions: Vec<Session>,
+    pub usage: Usage,
     pub dirty: bool,
 }
 
@@ -420,6 +448,16 @@ pub struct CrabView {
     pub task: String,
     /// What the current tool touches.
     pub detail: String,
+    /// 0 = crab (Claude Code), 1 = octopus (Codex / ChatGPT), 2 = cat (Gemini CLI).
+    pub mascot: u8,
+}
+
+pub fn mascot_of(src: &str) -> u8 {
+    match src {
+        "codex" => 1,
+        "gemini" => 2,
+        _ => 0,
+    }
 }
 
 fn short_name(cwd: &str) -> String {
@@ -438,6 +476,23 @@ impl State {
         let g = |k: &str| ev.get(k).and_then(Value::as_str).unwrap_or("");
         let event = g("e");
         let sid = g("sid");
+        if event == "Usage" {
+            let w = |u: &str, r: &str| {
+                ev.get(u).and_then(Value::as_f64).map(|used| Window {
+                    used: used as f32,
+                    resets_at: ev.get(r).and_then(Value::as_u64).unwrap_or(0),
+                })
+            };
+            // Account-wide numbers: newest report wins, a missing window keeps the old one.
+            if let Some(f) = w("u5", "r5") {
+                self.usage.five = Some(f);
+            }
+            if let Some(k) = w("u7", "r7") {
+                self.usage.week = Some(k);
+            }
+            self.dirty = true;
+            return;
+        }
         if sid.is_empty() || event.is_empty() {
             return;
         }
@@ -460,6 +515,7 @@ impl State {
                     subs: Vec::new(),
                     last_event: now,
                     next_color: 1,
+                    src: g("src").to_string(),
                     pending: Vec::new(),
                 });
                 self.sessions.len() - 1
@@ -576,6 +632,11 @@ impl State {
             }
             "PreCompact" => agent.set(Activity::Compacting, now),
             "PostCompact" => agent.set(Activity::Thinking, now),
+            // Codex: the user pressed Esc.
+            "Interrupt" => {
+                agent.detail.clear();
+                agent.finish(Activity::Idle, now);
+            }
             "Notification" => match g("nt") {
                 "permission_prompt" => agent.set(Activity::Permission, now),
                 "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => agent.set(Activity::Asking, now),
@@ -662,6 +723,7 @@ impl State {
                 color: a.color,
                 sub,
                 first_of_group: first,
+                mascot: mascot_of(&s.src),
                 task: a.task(),
                 detail: a.detail.clone(),
             };
@@ -702,6 +764,8 @@ struct SavedAgent {
 
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
+    #[serde(default)]
+    src: String,
     id: String,
     name: String,
     main: SavedAgent,
@@ -738,6 +802,21 @@ impl Clock {
 
 fn sessions_path() -> std::path::PathBuf {
     crate::config::dir().join("sessions.json")
+}
+
+fn usage_path() -> std::path::PathBuf {
+    crate::config::dir().join("usage.json")
+}
+
+fn write_atomic(p: &std::path::Path, data: String) {
+    let tmp = p.with_extension("json.tmp");
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(&tmp, p);
+    }
+}
+
+pub fn now_unix() -> u64 {
+    unix_ms() / 1000
 }
 
 impl Agent {
@@ -786,6 +865,7 @@ impl State {
             .map(|s| SavedSession {
                 id: s.id.clone(),
                 name: s.name.clone(),
+                src: s.src.clone(),
                 main: s.main.save(&c),
                 subs: s.subs.iter().map(|a| a.save(&c)).collect(),
                 last_event: c.to_unix(s.last_event),
@@ -793,11 +873,10 @@ impl State {
             })
             .collect();
         if let Ok(json) = serde_json::to_string(&saved) {
-            let p = sessions_path();
-            let tmp = p.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &p);
-            }
+            write_atomic(&sessions_path(), json);
+        }
+        if let Ok(json) = serde_json::to_string(&self.usage) {
+            write_atomic(&usage_path(), json);
         }
     }
 
@@ -815,10 +894,15 @@ impl State {
                 subs: s.subs.into_iter().map(|a| Agent::load(a, &c)).collect(),
                 last_event: c.to_inst(s.last_event),
                 next_color: s.next_color,
+                src: s.src,
                 pending: Vec::new(),
             })
             .collect();
-        State { sessions, dirty: false }
+        let usage = std::fs::read_to_string(usage_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Usage>(s.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_default();
+        State { sessions, usage, dirty: false }
     }
 }
 
@@ -868,6 +952,7 @@ pub fn demo_views(now_s: f32) -> Vec<CrabView> {
                 color: if i % 5 == 4 { 1 + i % 6 } else { 0 },
                 sub: i % 5 == 4,
                 first_of_group: i == 0,
+                mascot: 0,
                 task: DEMO_TASKS[i % DEMO_TASKS.len()].0.to_string(),
                 detail: DEMO_TASKS[i % DEMO_TASKS.len()].1.to_string(),
             }

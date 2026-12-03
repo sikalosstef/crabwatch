@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::net::UdpSocket;
 use std::process::Child;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::time::{Instant, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -48,6 +49,8 @@ const ID_TEXT: usize = 1800;
 const ID_TASK: usize = 1609;
 const ID_DETAIL: usize = 1610;
 const ID_QUIET: usize = 1900;
+const ID_USAGE: usize = 1611;
+const ID_AUTOLAUNCH: usize = 1612;
 const QUIET: [u32; 6] = [0, 10, 20, 60, 300, 900];
 const OPACITIES: [u32; 8] = [100, 90, 80, 70, 60, 50, 40, 30];
 const SCALES: [f32; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0];
@@ -86,6 +89,72 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+// ---------------------------------------------------------------- tray thread + watchdog
+//
+// Shell_NotifyIconW is a synchronous call into Explorer; if Explorer's tray is busy it can
+// block for a long time, which froze the whole overlay once. So tray updates go through
+// their own thread, and a watchdog restarts the overlay if the UI thread stops ticking.
+
+struct TrayMsg(u32, NOTIFYICONDATAW);
+// SAFETY: NOTIFYICONDATAW only carries window/icon handles, which are valid on any thread.
+unsafe impl Send for TrayMsg {}
+
+static TRAY_TX: std::sync::OnceLock<std::sync::mpsc::Sender<TrayMsg>> = std::sync::OnceLock::new();
+static CLOCK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static STAGE: AtomicU8 = AtomicU8::new(0);
+const STAGES: [&str; 8] = ["between ticks (timer not firing)", "udp", "config", "prune", "save", "tray-tip", "topmost", "render"];
+
+fn clock_ms() -> u64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn stage(s: u8) {
+    STAGE.store(s, Ordering::Relaxed);
+}
+
+fn start_tray_thread() {
+    let (tx, rx) = std::sync::mpsc::channel::<TrayMsg>();
+    let _ = TRAY_TX.set(tx);
+    std::thread::spawn(move || {
+        for TrayMsg(op, nid) in rx {
+            unsafe {
+                Shell_NotifyIconW(op, &nid);
+            }
+        }
+    });
+}
+
+fn start_watchdog() {
+    LAST_TICK_MS.store(clock_ms(), Ordering::Relaxed);
+    std::thread::spawn(|| {
+        let mut strikes = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let idle = clock_ms().saturating_sub(LAST_TICK_MS.load(Ordering::Relaxed));
+            // Two stale checks in a row, so waking from sleep doesn't trigger it.
+            strikes = if idle > 30_000 { strikes + 1 } else { 0 };
+            if strikes >= 2 {
+                let st = STAGES.get(STAGE.load(Ordering::Relaxed) as usize).copied().unwrap_or("?");
+                let line = format!(
+                    "{} overlay stuck for {} s at stage '{}', restarting\n",
+                    crate::state::now_unix(),
+                    idle / 1000,
+                    st
+                );
+                let p = config::dir().join("watchdog.log");
+                let old = std::fs::read_to_string(&p).unwrap_or_default();
+                let keep: String = old.lines().rev().take(50).collect::<Vec<_>>().into_iter().rev().map(|l| format!("{l}\n")).collect();
+                let _ = std::fs::write(&p, keep + &line);
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--wait-port").spawn();
+                }
+                std::process::exit(3);
+            }
+        }
+    });
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -129,7 +198,19 @@ fn first_run() {
 
 pub fn run() {
     // Single instance: the UDP port doubles as a lock. A second launch just pokes the first.
-    let sock = match UdpSocket::bind(("127.0.0.1", config::UDP_PORT)) {
+    // After a watchdog restart (--wait-port) the old process may still hold it for a moment.
+    let wait = std::env::args().any(|a| a == "--wait-port");
+    let mut bound = UdpSocket::bind(("127.0.0.1", config::UDP_PORT));
+    if wait {
+        for _ in 0..60 {
+            if bound.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            bound = UdpSocket::bind(("127.0.0.1", config::UDP_PORT));
+        }
+    }
+    let sock = match bound {
         Ok(s) => s,
         Err(_) => {
             if let Ok(s) = UdpSocket::bind("127.0.0.1:0") {
@@ -140,6 +221,11 @@ pub fn run() {
     };
     let _ = sock.set_nonblocking(true);
     first_run();
+    let mut c = Config::load();
+    if c.user_quit {
+        c.user_quit = false;
+        c.save();
+    }
 
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -217,11 +303,13 @@ pub fn run() {
             autostart_applied: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
+        start_tray_thread();
         with_app(|app| {
             app.tray(NIM_ADD);
             app.apply_config();
             app.tick();
         });
+        start_watchdog();
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -229,8 +317,13 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
         with_app(|app| {
-            app.tray(NIM_DELETE);
             app.state.save();
+            // remove the icon directly (the tray thread may not get to run before exit)
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = app.host;
+            nid.uID = 1;
+            Shell_NotifyIconW(NIM_DELETE, &nid);
         });
     }
 }
@@ -307,6 +400,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 impl App {
     fn tick(&mut self) {
         let now = Instant::now();
+        LAST_TICK_MS.store(clock_ms(), Ordering::Relaxed);
+        stage(1);
         // 1. drain hook events
         let mut buf = [0u8; 65536];
         while let Ok((n, _)) = self.sock.recv_from(&mut buf) {
@@ -323,23 +418,28 @@ impl App {
         // 2. slow housekeeping (once a second)
         if now.duration_since(self.last_slow).as_millis() >= 1000 {
             self.last_slow = now;
+            stage(2);
             let m = config::mtime();
             if m != self.cfg_mtime {
                 self.cfg_mtime = m;
                 self.cfg = Config::load();
                 self.apply_config();
             }
+            stage(3);
             if self.state.prune(&self.cfg, now) {
                 self.state.dirty = true;
             }
+            stage(4);
             if self.state.dirty {
                 self.state.dirty = false;
                 self.state.save();
             }
+            stage(5);
             self.update_tip();
             if self.monitors.is_empty() {
                 self.monitors = win::monitors();
             }
+            stage(6);
             unsafe {
                 // Re-assert z-order so fullscreen/borderless apps don't bury us.
                 SetWindowPos(
@@ -358,7 +458,9 @@ impl App {
                 }
             }
         }
+        stage(7);
         self.present(false);
+        stage(0);
         // Slow the frame rate when nothing is moving much.
         let busy = self.cfg.demo
             || self.state.sessions.iter().any(|s| {
@@ -394,7 +496,7 @@ impl App {
                 return;
             }
         }
-        let cv = render::scene(&self.cfg, &views, t, true);
+        let cv = render::scene(&self.cfg, &views, &self.state.usage, t, true);
         let (w, h) = (cv.w, cv.h);
         if self.dib.as_ref().map(|d| (d.w, d.h)) != Some((w, h)) {
             self.dib = Dib::new(w, h);
@@ -509,7 +611,14 @@ impl App {
             for (i, c) in tip.encode_utf16().take(127).enumerate() {
                 nid.szTip[i] = c;
             }
-            Shell_NotifyIconW(op, &nid);
+            match TRAY_TX.get() {
+                Some(tx) => {
+                    let _ = tx.send(TrayMsg(op, nid));
+                }
+                None => {
+                    Shell_NotifyIconW(op, &nid);
+                }
+            }
         }
     }
 
@@ -589,9 +698,14 @@ impl App {
                 return;
             }
             ID_QUIT => unsafe {
+                // Stay closed until the next session starts (hooks relaunch it then).
+                c.user_quit = true;
+                c.save();
                 PostQuitMessage(0);
                 return;
             },
+            ID_USAGE => c.show_usage = !c.show_usage,
+            ID_AUTOLAUNCH => c.auto_launch = !c.auto_launch,
             _ => return,
         }
         self.save();
@@ -662,6 +776,7 @@ impl App {
             add(m, ID_DETAIL, "Show file / command", c.show_detail);
             add(m, ID_TASK, "Show what each agent is working on", c.show_task);
             add(m, ID_TIMER, "Show timer && progress", c.show_timer);
+            add(m, ID_USAGE, "Show usage limits (5h, weekly)", c.show_usage);
             let q = sub(m, "Hide when nothing happens");
             for (i, s) in QUIET.iter().enumerate() {
                 let label = match *s {
@@ -675,6 +790,7 @@ impl App {
             sep(m);
             add(m, ID_HIDE, "Hide overlay", c.hidden);
             add(m, ID_AUTOSTART, "Start with Windows", c.start_with_windows);
+            add(m, ID_AUTOLAUNCH, "Start when an AI session starts", c.auto_launch);
             add(m, ID_RESET, "Reset to defaults", false);
             add(m, ID_SETTINGS, "Settings...", false);
             sep(m);

@@ -88,6 +88,16 @@ pub struct Config {
     pub hidden: bool,
     /// The first-run "install hooks?" question has been asked.
     pub asked_install: bool,
+    /// Show the 5-hour usage meter (and the weekly one past `weekly_over`).
+    pub show_usage: bool,
+    /// Show the weekly limit once it is above this %, 0..=100.
+    pub weekly_over: u32,
+    /// The user's own status-line command, run by ours so theirs keeps working.
+    pub chain_statusline: String,
+    /// Hooks start the overlay when a session starts and it isn't running.
+    pub auto_launch: bool,
+    /// Set by tray -> Quit: don't relaunch on every prompt, only on the next session.
+    pub user_quit: bool,
 }
 
 impl Default for Config {
@@ -120,6 +130,11 @@ impl Default for Config {
             demo: false,
             hidden: false,
             asked_install: false,
+            show_usage: true,
+            weekly_over: 75,
+            chain_statusline: String::new(),
+            auto_launch: true,
+            user_quit: false,
         }
     }
 }
@@ -136,6 +151,7 @@ impl Config {
         self.fps = self.fps.clamp(2, 15);
         self.max_crabs = self.max_crabs.clamp(1, 40);
         self.hide_idle_after_s = self.hide_idle_after_s.min(3600);
+        self.weekly_over = self.weekly_over.min(100);
         self.margin_x = self.margin_x.clamp(-2000, 4000);
         self.margin_y = self.margin_y.clamp(-2000, 4000);
         self
@@ -164,9 +180,30 @@ impl Config {
     }
 }
 
+/// Everything lives in %USERPROFILE%\.crabwatch (exe, settings, state). Not AppData:
+/// programs started from Store-packaged apps (like the Claude desktop app) get their
+/// AppData writes silently redirected into that app's private storage, so a copy
+/// installed from inside it would be invisible to Windows and to other programs.
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("crabwatch")
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let d = home.join(".crabwatch");
+    migrate_once(&d);
+    d
+}
+
+/// Bring settings over from the old %APPDATA%\crabwatch location.
+fn migrate_once(new: &std::path::Path) {
+    if new.join("config.json").exists() {
+        return;
+    }
+    let Some(old) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("crabwatch")) else { return };
+    if !old.join("config.json").exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new);
+    for f in ["config.json", "sessions.json", "usage.json"] {
+        let _ = std::fs::copy(old.join(f), new.join(f));
+    }
 }
 
 pub fn path() -> PathBuf {

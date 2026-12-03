@@ -30,7 +30,8 @@ fn attach_console() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("hook") => hook::run(),
+        Some("hook") => hook::run(args.get(1).map(String::as_str).unwrap_or("")),
+        Some("statusline") => hook::statusline(),
         Some("settings") => settings_ui::run(),
         Some("install") => {
             attach_console();
@@ -163,8 +164,18 @@ fn preview(out: &str, t: f32) {
         cfg.scale = s;
     }
     let cfg = cfg.clamp();
-    let views = state::demo_views(t);
-    let cv = render::scene(&cfg, &views, t, true);
+    let mut views = state::demo_views(t);
+    if let Some(m) = std::env::var("CRAB_MASCOT").ok().and_then(|s| s.parse::<u8>().ok()) {
+        for v in &mut views {
+            v.mascot = m;
+        }
+    }
+    let now = state::now_unix();
+    let usage = state::Usage {
+        five: Some(state::Window { used: 62.0, resets_at: now + 7800 }),
+        week: Some(state::Window { used: 81.0, resets_at: now + 3 * 86400 }),
+    };
+    let cv = render::scene(&cfg, &views, &usage, t, true);
     let mut px = vec![0u32; (cv.w * cv.h) as usize];
     cv.to_premul(&mut px);
     // composite on the reference's beige so it is easy to judge

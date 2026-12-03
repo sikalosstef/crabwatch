@@ -264,6 +264,11 @@ impl SettingsApp {
         ui.checkbox(&mut self.cfg.show_detail, "What the tool is touching (file, command, search...)");
         ui.checkbox(&mut self.cfg.show_task, "What problem each agent is on (scrolls if long)");
         ui.checkbox(&mut self.cfg.show_timer, "Timer + task progress bar");
+        ui.checkbox(&mut self.cfg.show_usage, "Claude usage limits (5-hour window)");
+        ui.add_enabled(
+            self.cfg.show_usage,
+            egui::Slider::new(&mut self.cfg.weekly_over, 0..=100).suffix("%").text("also show the weekly limit above"),
+        );
         ui.checkbox(&mut self.cfg.demo, "Demo: show every pose (preview the sprites)");
     }
 
@@ -287,6 +292,7 @@ impl SettingsApp {
 
         section(ui, "Windows");
         ui.checkbox(&mut self.cfg.start_with_windows, "Start with Windows");
+        ui.checkbox(&mut self.cfg.auto_launch, "Start when a Claude / Codex / Gemini session starts");
         ui.checkbox(&mut self.cfg.hidden, "Hide overlay (tray icon stays)");
         if ui.button("Reset everything to defaults").clicked() {
             self.cfg = Config { start_with_windows: self.cfg.start_with_windows, ..Config::default() };
@@ -296,8 +302,10 @@ impl SettingsApp {
     fn claude_tab(&mut self, ui: &mut egui::Ui) {
         section(ui, "Hooks");
         ui.label(
-            "Crabwatch learns what Claude Code is doing through async hooks in ~/.claude/settings.json. \
-             They only send a tiny local UDP message and never block Claude.",
+            "Crabwatch learns what your coding agents are doing through hooks: Claude Code \
+             (~/.claude/settings.json, crab), Codex CLI (~/.codex/hooks.json, octopus) and \
+             Gemini CLI (~/.gemini/settings.json, cat). Installing adds them for every agent \
+             found on this PC. They only send a tiny local UDP message and never block the agent.",
         );
         let (txt, col) = if self.hooks {
             ("Installed", Color32::from_rgb(0x6B, 0xE0, 0x7B))

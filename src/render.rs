@@ -2,7 +2,7 @@
 //! into a small ARGB canvas, then blown up by an integer scale for the window.
 
 use crate::config::{Config, Layout};
-use crate::state::{Activity, CrabView};
+use crate::state::{Activity, CrabView, Usage, Window};
 
 // ---------------------------------------------------------------- canvas
 
@@ -152,6 +152,18 @@ pub fn body_color(i: usize) -> u32 {
         CRAB_COLORS[0]
     } else {
         CRAB_COLORS[1 + (i - 1) % 6]
+    }
+}
+
+/// Main agents get their mascot's colour; subagents keep the shared palette.
+pub fn mascot_color(v: &CrabView) -> u32 {
+    if v.color != 0 {
+        return body_color(v.color);
+    }
+    match v.mascot {
+        1 => rgb(0x34B98F), // octopus green (Codex / ChatGPT)
+        2 => rgb(0x7D8CF2), // cat periwinkle (Gemini)
+        _ => body_color(0), // crab orange (Claude)
     }
 }
 
@@ -553,7 +565,7 @@ pub fn draw_crab(cv: &mut Canvas, ox: i32, oy: i32, v: &CrabView, t: f32, anim: 
     let sleeping = (act == Activity::Done && !celebrate) || empty;
     let working = act.is_working();
 
-    let base = if empty { rgb(0xB0A49A) } else { body_color(v.color) };
+    let base = if empty { rgb(0xB0A49A) } else { mascot_color(v) };
     let body = if act == Activity::Limit { shade(base, 0.8) } else { base };
     let dark = shade(body, 0.78);
     let light = shade(body, 1.13);
@@ -605,20 +617,76 @@ pub fn draw_crab(cv: &mut Canvas, ox: i32, oy: i32, v: &CrabView, t: f32, anim: 
         }
     }
 
+    let pink = pc(b'i').unwrap();
+    // ---- cat tail (behind the body)
+    if v.mascot == 2 {
+        let swish = if anim { tick(2.0).rem_euclid(2) } else { 0 };
+        let tail: [(i32, i32); 6] = if swish == 0 {
+            [(23, 21), (24, 21), (25, 20), (25, 19), (25, 18), (26, 17)]
+        } else {
+            [(23, 21), (24, 21), (25, 20), (26, 19), (26, 18), (27, 17)]
+        };
+        for (i, (tx, ty)) in tail.iter().enumerate() {
+            p.put(*tx, ty + by, if i == 5 { light } else { dark });
+        }
+    }
+
     // ---- body
-    p.rect(9, 15 + by, 14, 8, body);
-    p.rect(10, 15 + by, 12, 1, light);
-    p.rect(9, 22 + by, 14, 1, dark);
-    p.rect(22, 15 + by, 1, 8, dark);
+    match v.mascot {
+        1 => {
+            // octopus: domed head, tentacles instead of legs
+            p.rect(11, 12 + by, 10, 1, light);
+            p.rect(10, 13 + by, 12, 1, body);
+            p.rect(9, 14 + by, 14, 8, body);
+            p.rect(11, 13 + by, 8, 1, light);
+            p.rect(22, 14 + by, 1, 8, dark);
+            p.put(13, 14 + by, dark);
+            p.put(19, 15 + by, dark);
+            p.put(17, 13 + by, dark);
+        }
+        2 => {
+            // cat: ears on a crab-shaped body
+            p.rect(9, 15 + by, 14, 8, body);
+            p.rect(10, 15 + by, 12, 1, light);
+            p.rect(9, 22 + by, 14, 1, dark);
+            p.rect(22, 15 + by, 1, 8, dark);
+            p.put(10, 12 + by, body);
+            p.rect(10, 13 + by, 2, 1, body);
+            p.rect(10, 14 + by, 3, 1, body);
+            p.put(21, 12 + by, dark);
+            p.rect(20, 13 + by, 2, 1, dark);
+            p.rect(19, 14 + by, 3, 1, dark);
+            p.put(10, 13 + by, pink);
+            p.put(21, 13 + by, pink);
+        }
+        _ => {
+            p.rect(9, 15 + by, 14, 8, body);
+            p.rect(10, 15 + by, 12, 1, light);
+            p.rect(9, 22 + by, 14, 1, dark);
+            p.rect(22, 15 + by, 1, 8, dark);
+        }
+    }
 
     // ---- legs
     let lift = if working && anim { tick(4.0).rem_euclid(2) } else { -1 };
-    for (i, lx) in [10, 12, 19, 21].iter().enumerate() {
-        let top = 23 + by;
-        let lifted = lift >= 0 && (i as i32 % 2) == lift;
-        let bottom = if lifted { 23 } else { 24 };
-        for y in top..=bottom {
-            p.put(*lx, y, if i % 2 == 1 { dark } else { body });
+    if v.mascot == 1 {
+        let wave = if anim { tick(if working { 5.0 } else { 2.0 }) } else { 0 };
+        for i in 0..5 {
+            let tx = 9 + i * 3;
+            let c = if i % 2 == 1 { dark } else { body };
+            p.rect(tx, 22 + by, 2, 2, c);
+            let curl = (wave + i).rem_euclid(2) == 0;
+            p.put(if curl { tx - 1 } else { tx + 2 }, 24, c);
+            p.put(if curl { tx } else { tx + 1 }, 24, c);
+        }
+    } else {
+        for (i, lx) in [10, 12, 19, 21].iter().enumerate() {
+            let top = 23 + by;
+            let lifted = lift >= 0 && (i as i32 % 2) == lift;
+            let bottom = if lifted { 23 } else { 24 };
+            for y in top..=bottom {
+                p.put(*lx, y, if i % 2 == 1 { dark } else { body });
+            }
         }
     }
 
@@ -713,6 +781,14 @@ pub fn draw_crab(cv: &mut Canvas, ox: i32, oy: i32, v: &CrabView, t: f32, anim: 
                 p.rect(15, my, 2, 2, w);
             }
         }
+    }
+    if v.mascot == 2 {
+        // whiskers + nose
+        let wh = alpha(pc(b'l').unwrap(), 0.85);
+        for (wx, wy) in [(7, 20), (6, 20), (7, 22), (6, 22), (24, 20), (25, 20), (24, 22), (25, 22)] {
+            p.put(wx, wy + by, wh);
+        }
+        p.rect(15, 19 + by, 2, 1, pink);
     }
     if celebrate {
         let blush = alpha(pc(b'i').unwrap(), 0.8);
@@ -1203,8 +1279,122 @@ fn printable(s: &str, max: usize) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase()
 }
 
+fn usage_color(used: f32) -> u32 {
+    rgb(if used < 50.0 {
+        0x6BE07B
+    } else if used < 80.0 {
+        0xF6D743
+    } else if used < 95.0 {
+        0xFFA040
+    } else {
+        0xFF5A4E
+    })
+}
+
+/// Hourglass (9x13 logical) whose sand runs out as `used` goes 0 -> 100.
+fn hourglass(cv: &mut Canvas, x: i32, y: i32, used: f32, t: f32, anim: bool) {
+    let mut p = Pen { cv, ox: x, oy: y };
+    let wood = pc(b'n').unwrap();
+    let glass = alpha(pc(b'c').unwrap(), 0.55);
+    let sand = usage_color(used);
+    let hw = [3, 3, 3, 2, 1, 0, 1, 2, 3, 3, 3]; // half-width of rows 1..=11
+    p.rect(0, 0, 9, 1, wood);
+    p.rect(0, 12, 9, 1, wood);
+    // interior cells of each bulb, ordered the way sand settles
+    let mut top = Vec::new(); // fills from the neck upwards
+    for r in (1..=5).rev() {
+        for dx in -hw[r - 1]..=hw[r - 1] {
+            top.push((4 + dx, r as i32));
+        }
+    }
+    let mut bottom = Vec::new(); // piles up from the base
+    for r in (7..=11).rev() {
+        for dx in -hw[r - 1]..=hw[r - 1] {
+            bottom.push((4 + dx, r as i32));
+        }
+    }
+    for (r, h) in hw.iter().enumerate() {
+        let yy = r as i32 + 1;
+        p.put(4 - h - 1, yy, glass);
+        p.put(4 + h + 1, yy, glass);
+        for dx in -h..=*h {
+            p.put(4 + dx, yy, alpha(pc(b'w').unwrap(), 0.12));
+        }
+    }
+    let f = (used / 100.0).clamp(0.0, 1.0);
+    let n_top = ((1.0 - f) * top.len() as f32).round() as usize;
+    let n_bot = (f * bottom.len() as f32).round() as usize;
+    for &(cx, cy) in top.iter().take(n_top) {
+        p.put(cx, cy, sand);
+    }
+    for &(cx, cy) in bottom.iter().take(n_bot) {
+        p.put(cx, cy, shade(sand, 0.85));
+    }
+    if anim && n_top > 0 && f < 1.0 {
+        // a trickle of grains through the neck
+        let k = ((t * 6.0) as i32).rem_euclid(3);
+        p.put(4, 6, sand);
+        let fall_to = 11 - (n_bot as i32 / 5).min(4);
+        let mut yy = 7 + k;
+        while yy < fall_to {
+            p.put(4, yy, sand);
+            yy += 3;
+        }
+    }
+}
+
+/// The usage card: 5-hour window always, weekly window when past the threshold.
+#[allow(clippy::too_many_arguments)]
+fn usage_card(
+    cv: &mut Canvas,
+    x: i32,
+    y: i32,
+    h: i32,
+    five: Option<Window>,
+    week: Option<Window>,
+    t: f32,
+    anim: bool,
+    outline: u32,
+) {
+    let th = text_rows(cv.s, cv.ts);
+    let section = th + 1 + 4 + th; // "5H 23%", bar, "IN 2H10M"
+    let need = section + if five.is_some() && week.is_some() { 3 + section } else { 0 };
+    let mid = CELL_W / 2;
+    let mut yy = y + 2;
+    let glass = h - 4 - need >= 14;
+    if glass {
+        let used = five.or(week).map(|w| w.used).unwrap_or(0.0);
+        hourglass(cv, x + mid - 4, yy, used, t, anim);
+        yy += 15;
+    }
+    let row = |cv: &mut Canvas, yy: &mut i32, label: &str, w: Window| {
+        let c = usage_color(w.used);
+        let s = format!("{label} {:.0}%", w.used);
+        ui_text(cv, x + mid, *yy, Align::Center, &s, c, outline);
+        *yy += th + 1;
+        let (bx, bw) = (x + 3, CELL_W - 6);
+        cv.rect(bx - 1, *yy - 1, bw + 2, 4, rgb(0x0B0D10));
+        cv.rect(bx, *yy, bw, 2, rgb(0x2C3138));
+        let fw = ((bw as f32) * (w.used / 100.0).clamp(0.0, 1.0)).round() as i32;
+        cv.rect(bx, *yy, fw, 2, c);
+        cv.rect(bx, *yy, fw, 1, shade(c, 1.2));
+        *yy += 4;
+        if w.resets_at != 0 {
+            let s = format!("IN {}", crate::hook::until(w.resets_at)).to_uppercase();
+            ui_text(cv, x + mid, *yy, Align::Center, &s, rgb(0x9AA3AE), outline);
+        }
+        *yy += th + 3;
+    };
+    if let Some(w) = five {
+        row(cv, &mut yy, "5H", w);
+    }
+    if let Some(w) = week {
+        row(cv, &mut yy, "WEEK", w);
+    }
+}
+
 /// Draw the whole overlay at screen resolution.
-pub fn scene(cfg: &Config, views: &[CrabView], t: f32, empty: bool) -> Canvas {
+pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: bool) -> Canvas {
     let m = metrics(cfg);
     let max = cfg.max_crabs as usize;
     let overflow = views.len().saturating_sub(max);
@@ -1212,11 +1402,17 @@ pub fn scene(cfg: &Config, views: &[CrabView], t: f32, empty: bool) -> Canvas {
     let n = shown.len() + (overflow > 0) as usize;
     let n = n.max(1);
 
+    let now_u = crate::state::now_unix();
+    let five = usage.five.and_then(|w| w.live(now_u));
+    let week = usage.week.and_then(|w| w.live(now_u)).filter(|w| w.used >= cfg.weekly_over as f32);
+    let show_usage = cfg.show_usage && (five.is_some() || week.is_some()) && !shown.is_empty();
+
     // positions (logical)
     let mut pos = Vec::with_capacity(n);
     let (mut x, mut y) = (1, 1);
+    let usage_pos = (x, y);
     for (i, v) in shown.iter().enumerate() {
-        if i > 0 {
+        if i > 0 || show_usage {
             let gap = if v.first_of_group { 5 } else { 2 };
             match cfg.layout {
                 Layout::Horizontal => x += CELL_W + gap,
@@ -1272,7 +1468,7 @@ pub fn scene(cfg: &Config, views: &[CrabView], t: f32, empty: bool) -> Canvas {
                 sub: false,
                 first_of_group: true,
                 task: String::new(),
-                detail: String::new(),
+                detail: String::new(), mascot: 0,
             };
             draw_crab(&mut cv, x + CRAB_X, y + m.crab_y, &v, t, anim, true);
             if cfg.show_labels {
@@ -1281,6 +1477,18 @@ pub fn scene(cfg: &Config, views: &[CrabView], t: f32, empty: bool) -> Canvas {
             }
         }
         return cv;
+    }
+
+    if show_usage {
+        let (ux, uy) = usage_pos;
+        let worst = five.iter().chain(week.iter()).map(|w| w.used).fold(0.0f32, f32::max);
+        let flash = if worst >= 95.0 {
+            Some((rgb(0xFF5A4E), if anim { 0.55 + 0.45 * (ta * 6.0).sin() } else { 1.0 }))
+        } else {
+            None
+        };
+        card(&mut cv, ux, uy, flash);
+        usage_card(&mut cv, ux, uy, m.h, five, week, t, anim, outline);
     }
 
     for (v, &(x, y)) in shown.iter().zip(pos.iter()) {
@@ -1325,7 +1533,7 @@ pub fn scene(cfg: &Config, views: &[CrabView], t: f32, empty: bool) -> Canvas {
             cv.rect(bx - 1, by - 1, bw + 2, 4, rgb(0x0B0D10));
             cv.rect(bx, by, bw, 2, rgb(0x2C3138));
             let (d, tot) = v.tasks;
-            let fill_c = if v.activity == Activity::Done { activity_color(Activity::Done) } else { body_color(v.color) };
+            let fill_c = if v.activity == Activity::Done { activity_color(Activity::Done) } else { mascot_color(v) };
             if tot > 0 {
                 let fw = (bw as u32 * d.min(tot) / tot) as i32;
                 cv.rect(bx, by, fw, 2, fill_c);
@@ -1381,7 +1589,7 @@ pub fn icon(size: i32) -> Canvas {
         sub: false,
         first_of_group: true,
         task: String::new(),
-        detail: String::new(),
+        detail: String::new(), mascot: 0,
     };
     draw_crab(&mut big, 0, -2, &v, 0.0, false, false);
     // crop to the body area (x 6..26, y 10..26) and scale to `size`
