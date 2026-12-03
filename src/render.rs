@@ -18,6 +18,8 @@ pub struct Canvas {
     pub ts: i32,
     /// Optional horizontal clip (screen pixels, [x0, x1)) for scrolling text.
     pub clip: Option<(i32, i32)>,
+    /// Where each creature's card is (screen px: x, y, w, h, view index), for hover.
+    pub hits: Vec<(i32, i32, i32, i32, usize)>,
 }
 
 impl Canvas {
@@ -30,7 +32,7 @@ impl Canvas {
     pub fn scaled(lw: i32, lh: i32, s: f32, ts: i32) -> Self {
         let w = (lw as f32 * s).ceil().max(1.0) as i32;
         let h = (lh as f32 * s).ceil().max(1.0) as i32;
-        Self { w, h, px: vec![0; (w * h) as usize], s, ts: ts.max(1), clip: None }
+        Self { w, h, px: vec![0; (w * h) as usize], s, ts: ts.max(1), clip: None, hits: Vec::new() }
     }
 
     /// Logical coordinate -> screen pixel edge.
@@ -295,6 +297,10 @@ fn glyph(c: char) -> [u8; 5] {
         '|' => [2, 2, 2, 2, 2],
         '\\' => [4, 4, 2, 1, 1],
         '^' => [2, 5, 0, 0, 0],
+        '\u{2713}' => [0, 1, 5, 2, 0], // check (step done)
+        '\u{25B6}' => [4, 6, 7, 6, 4], // play arrow (step in progress)
+        '\u{25CB}' => [0, 2, 5, 2, 0], // ring (step to do)
+        '\u{00B7}' => [0, 0, 2, 0, 0], // middle dot
         _ => [0, 0, 0, 0, 0],
     }
 }
@@ -1394,7 +1400,7 @@ fn usage_card(
 }
 
 /// Draw the whole overlay at screen resolution.
-pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: bool) -> Canvas {
+pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: bool, hover: Option<usize>) -> Canvas {
     let m = metrics(cfg);
     let max = cfg.max_crabs as usize;
     let overflow = views.len().saturating_sub(max);
@@ -1432,7 +1438,34 @@ pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: boo
     }
     let w = x + CELL_W + 1;
     let h = y + m.h + 1;
-    let mut cv = Canvas::scaled(w, h, cfg.scale, text_pixel(cfg));
+
+    // Hover panel: placed on the screen-inner side of the cards (above them in a bottom
+    // corner, below in a top corner) and aligned to the anchored edge, so the cards
+    // themselves never move when it opens.
+    let panel = hover.and_then(|i| shown.get(i)).map(|v| panel_lines(cfg, v, w));
+    let (pw, ph) = panel.as_ref().map(|p| (p.w, p.h)).unwrap_or((0, 0));
+    let total_w = w.max(pw + 2);
+    let right = cfg.corner.is_right();
+    let ox = if right { total_w - w } else { 0 };
+    let below = !cfg.corner.is_bottom();
+    let oy = if panel.is_some() && !below { ph + 2 } else { 0 };
+    let total_h = h + if panel.is_some() { ph + 2 } else { 0 };
+    for p in pos.iter_mut() {
+        p.0 += ox;
+        p.1 += oy;
+    }
+    let usage_pos = (usage_pos.0 + ox, usage_pos.1 + oy);
+    let panel_at = (if right { total_w - pw - 1 } else { 1 }, if below { h + 1 } else { 1 });
+
+    let mut cv = Canvas::scaled(total_w, total_h, cfg.scale, text_pixel(cfg));
+    for (i, &(x, y)) in pos.iter().enumerate().take(shown.len()) {
+        let (x0, y0) = (cv.edge(x), cv.edge(y));
+        cv.hits.push((x0, y0, cv.edge(x + CELL_W) - x0, cv.edge(y + m.h) - y0, i));
+    }
+    if let (Some(i), true) = (hover, panel.is_some()) {
+        let (x0, y0) = (cv.edge(panel_at.0), cv.edge(panel_at.1));
+        cv.hits.push((x0, y0, cv.edge(panel_at.0 + pw) - x0, cv.edge(panel_at.1 + ph) - y0, i));
+    }
     let anim = cfg.animations;
     let ta = if anim { t } else { 0.0 };
     let bg = alpha(rgb(0x14171C), cfg.background as f32 / 100.0);
@@ -1468,7 +1501,7 @@ pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: boo
                 sub: false,
                 first_of_group: true,
                 task: String::new(),
-                detail: String::new(), mascot: 0,
+                detail: String::new(), mascot: 0, goal: String::new(), steps: Vec::new(),
             };
             draw_crab(&mut cv, x + CRAB_X, y + m.crab_y, &v, t, anim, true);
             if cfg.show_labels {
@@ -1573,7 +1606,132 @@ pub fn scene(cfg: &Config, views: &[CrabView], usage: &Usage, t: f32, empty: boo
         let s = format!("+{}", overflow);
         ui_text(&mut cv, x + mid, y + m.h / 2 - 2, Align::Center, &s, rgb(0xF2EDE6), outline);
     }
+    if let (Some(p), Some(v)) = (panel, hover.and_then(|i| shown.get(i))) {
+        draw_panel(&mut cv, panel_at.0, panel_at.1, &p, v, cfg);
+    }
     cv
+}
+
+// ---------------------------------------------------------------- hover panel
+
+struct PanelLine {
+    icon: Option<(char, u32)>,
+    text: String,
+    color: u32,
+    gap_before: bool,
+}
+
+struct Panel {
+    w: i32,
+    h: i32,
+    line_h: i32,
+    lines: Vec<PanelLine>,
+}
+
+/// Word-wrap to `n` characters per line.
+fn wrap(s: &str, n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let word: String = word.chars().take(n).collect();
+        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > n {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&word);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Lay out the hover panel for one creature: name, goal, then every step.
+fn panel_lines(cfg: &Config, v: &CrabView, cards_w: i32) -> Panel {
+    let ts = text_pixel(cfg);
+    let s = cfg.scale;
+    let th = text_rows(s, ts);
+    let line_h = th + 1;
+    let w = cards_w.max(124) - 2;
+    let icon_w = ((6 * ts) as f32 / s).ceil() as i32;
+    let chars = |logical: i32| ((((logical as f32) * s) as i32 + ts) / (4 * ts)).max(4) as usize;
+    let full = chars(w - 6);
+    let indented = chars(w - 6 - icon_w);
+    let dim = rgb(0x9AA3AE);
+    let mut lines = Vec::new();
+
+    let title = format!("{}  \u{00B7}  {}", printable(&v.label, 40), v.activity.word());
+    lines.push(PanelLine { icon: None, text: title, color: mascot_color(v), gap_before: false });
+    if !v.goal.trim().is_empty() {
+        for (k, l) in wrap(&printable(&v.goal, 300), full).into_iter().take(3).enumerate() {
+            lines.push(PanelLine { icon: None, text: l, color: rgb(0xF2E3C9), gap_before: k == 0 });
+        }
+    }
+    if v.steps.is_empty() {
+        lines.push(PanelLine { icon: None, text: "NO TASK LIST YET".into(), color: dim, gap_before: true });
+    } else {
+        let (done, total) = (v.steps.iter().filter(|s| s.0 == 2).count(), v.steps.len());
+        lines.push(PanelLine { icon: None, text: format!("STEPS  {done}/{total}"), color: dim, gap_before: true });
+        let max_steps = 14;
+        for (status, text) in v.steps.iter().take(max_steps) {
+            let (icon, color) = match status {
+                2 => (('\u{2713}', rgb(0x6BE07B)), rgb(0x8C949E)),
+                1 => (('\u{25B6}', rgb(0xF6A24A)), rgb(0xF2EDE6)),
+                _ => (('\u{25CB}', rgb(0x6B737D)), rgb(0xC8CDD4)),
+            };
+            let text = if text.trim().is_empty() { "(unnamed step)".to_string() } else { printable(text, 200) };
+            for (k, l) in wrap(&text, indented).into_iter().take(2).enumerate() {
+                lines.push(PanelLine { icon: if k == 0 { Some(icon) } else { None }, text: l, color, gap_before: false });
+            }
+        }
+        if total > max_steps {
+            lines.push(PanelLine { icon: None, text: format!("+{} MORE", total - max_steps), color: dim, gap_before: false });
+        }
+    }
+    if !v.detail.trim().is_empty() {
+        let d = format!("NOW: {}", printable(&v.detail, 120));
+        for (k, l) in wrap(&d, full).into_iter().take(2).enumerate() {
+            lines.push(PanelLine { icon: None, text: l, color: activity_color(v.activity), gap_before: k == 0 });
+        }
+    }
+    let gaps = lines.iter().filter(|l| l.gap_before).count() as i32;
+    let h = 3 + lines.len() as i32 * line_h + gaps * 2 + 2;
+    Panel { w, h, line_h, lines }
+}
+
+fn draw_panel(cv: &mut Canvas, x: i32, y: i32, p: &Panel, v: &CrabView, cfg: &Config) {
+    let bg = alpha(rgb(0x14171C), (cfg.background as f32 / 100.0).max(0.9));
+    let border = alpha(mascot_color(v), 0.9);
+    cv.rect(x + 1, y, p.w - 2, p.h, bg);
+    cv.rect(x, y + 1, 1, p.h - 2, bg);
+    cv.rect(x + p.w - 1, y + 1, 1, p.h - 2, bg);
+    cv.rect(x + 1, y, p.w - 2, 1, border);
+    cv.rect(x + 1, y + p.h - 1, p.w - 2, 1, border);
+    cv.rect(x, y + 1, 1, p.h - 2, border);
+    cv.rect(x + p.w - 1, y + 1, 1, p.h - 2, border);
+    let icon_w = ((6 * cv.ts) as f32 / cv.s).ceil() as i32;
+    let none = 0;
+    let mut yy = y + 3;
+    let mut in_steps = false;
+    for l in &p.lines {
+        if l.gap_before {
+            yy += 2;
+        }
+        if l.text.starts_with("STEPS") {
+            in_steps = true;
+        }
+        let tx = x + 3 + if in_steps && !l.text.starts_with("STEPS") && !l.text.starts_with("NOW:") { icon_w } else { 0 };
+        if l.text.starts_with("NOW:") {
+            in_steps = false;
+        }
+        if let Some((ic, c)) = l.icon {
+            ui_text(cv, x + 3, yy, Align::Left, &ic.to_string(), c, none);
+        }
+        ui_text(cv, tx, yy, Align::Left, &l.text, l.color, none);
+        yy += p.line_h;
+    }
 }
 
 /// Crab head for the tray icon (32x32, straight alpha).
@@ -1589,7 +1747,7 @@ pub fn icon(size: i32) -> Canvas {
         sub: false,
         first_of_group: true,
         task: String::new(),
-        detail: String::new(), mascot: 0,
+        detail: String::new(), mascot: 0, goal: String::new(), steps: Vec::new(),
     };
     draw_crab(&mut big, 0, -2, &v, 0.0, false, false);
     // crop to the body area (x 6..26, y 10..26) and scale to `size`

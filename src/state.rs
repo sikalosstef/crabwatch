@@ -269,6 +269,21 @@ impl Agent {
 
     /// The problem it is working on right now: the active task-list step if
     /// there is one, otherwise what it was asked.
+    pub fn steps_view(&self) -> Vec<(u8, String)> {
+        self.steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let code = match s {
+                    Step::Pending => 0,
+                    Step::Active => 1,
+                    Step::Done => 2,
+                };
+                (code, self.step_texts.get(i).cloned().unwrap_or_default())
+            })
+            .collect()
+    }
+
     pub fn task(&self) -> String {
         if let Some(i) = self.steps.iter().position(|s| *s == Step::Active) {
             if let Some(t) = self.step_texts.get(i).filter(|t| !t.is_empty()) {
@@ -450,6 +465,10 @@ pub struct CrabView {
     pub detail: String,
     /// 0 = crab (Claude Code), 1 = octopus (Codex / ChatGPT), 2 = cat (Gemini CLI).
     pub mascot: u8,
+    /// What it was asked (prompt / subagent description).
+    pub goal: String,
+    /// Every task-list step: (0 = to do, 1 = doing now, 2 = done, text).
+    pub steps: Vec<(u8, String)>,
 }
 
 pub fn mascot_of(src: &str) -> u8 {
@@ -726,6 +745,8 @@ impl State {
                 mascot: mascot_of(&s.src),
                 task: a.task(),
                 detail: a.detail.clone(),
+                goal: a.goal.clone(),
+                steps: a.steps_view(),
             };
             out.push(mk(&s.main, false, true));
             if cfg.show_subagents {
@@ -953,9 +974,27 @@ pub fn demo_views(now_s: f32) -> Vec<CrabView> {
                 sub: i % 5 == 4,
                 first_of_group: i == 0,
                 mascot: 0,
+                goal: "fix the nozzle solver so the regression suite passes".into(),
+                steps: demo_steps(i),
                 task: DEMO_TASKS[i % DEMO_TASKS.len()].0.to_string(),
                 detail: DEMO_TASKS[i % DEMO_TASKS.len()].1.to_string(),
             }
         })
+        .collect()
+}
+
+fn demo_steps(i: usize) -> Vec<(u8, String)> {
+    let names = [
+        "Read the solver and its tests",
+        "Reproduce the divergence",
+        "Fix the time-step limiter",
+        "Run the regression suite",
+        "Update the docs",
+    ];
+    let done = i % 5;
+    names
+        .iter()
+        .enumerate()
+        .map(|(k, n)| ((if k < done { 2 } else if k == done { 1 } else { 0 }), n.to_string()))
         .collect()
 }

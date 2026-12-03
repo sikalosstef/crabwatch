@@ -4,7 +4,6 @@
 
 use crate::config::{Config, Corner, Layout};
 use crate::install;
-use crate::win::{self, Monitor};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::time::Instant;
 
@@ -24,7 +23,7 @@ struct SettingsApp {
     saved: Config,
     last_save: Instant,
     tab: Tab,
-    monitors: Vec<Monitor>,
+    monitors: Vec<String>,
     backdrop_done: bool,
     hooks: bool,
     message: String,
@@ -61,7 +60,7 @@ pub fn run() {
                 cfg,
                 last_save: Instant::now(),
                 tab: Tab::Position,
-                monitors: win::monitors(),
+                monitors: crate::platform::monitor_labels(),
                 backdrop_done: false,
                 hooks: install::hooks_installed(),
                 message: String::new(),
@@ -80,12 +79,18 @@ fn crab_icon() -> egui::IconData {
     egui::IconData { rgba, width: 64, height: 64 }
 }
 
+#[cfg(not(windows))]
+fn apply_backdrop() -> bool {
+    true
+}
+
 /// Windows 11 acrylic backdrop + dark title bar behind the transparent egui surface.
+#[cfg(windows)]
 fn apply_backdrop() -> bool {
     use windows_sys::Win32::Graphics::Dwm::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), win::wide(TITLE).as_ptr());
+        let hwnd = FindWindowW(std::ptr::null(), crate::win::wide(TITLE).as_ptr());
         if hwnd.is_null() {
             return false;
         }
@@ -171,16 +176,12 @@ impl SettingsApp {
     fn position_tab(&mut self, ui: &mut egui::Ui) {
         section(ui, "Screen");
         if ui.small_button("Refresh screens").clicked() {
-            self.monitors = win::monitors();
+            self.monitors = crate::platform::monitor_labels();
         }
-        let current = self
-            .monitors
-            .get(self.cfg.monitor)
-            .map(|m| m.label(self.cfg.monitor))
-            .unwrap_or_else(|| "Primary".into());
+        let current = self.monitors.get(self.cfg.monitor).cloned().unwrap_or_else(|| "Primary".into());
         egui::ComboBox::from_id_salt("monitor").width(260.0).selected_text(current).show_ui(ui, |ui| {
             for (i, m) in self.monitors.iter().enumerate() {
-                ui.selectable_value(&mut self.cfg.monitor, i, m.label(i));
+                ui.selectable_value(&mut self.cfg.monitor, i, m.as_str());
             }
         });
 
@@ -294,6 +295,10 @@ impl SettingsApp {
         ui.checkbox(&mut self.cfg.start_with_windows, "Start with Windows");
         ui.checkbox(&mut self.cfg.auto_launch, "Start when a Claude / Codex / Gemini session starts");
         ui.checkbox(&mut self.cfg.hidden, "Hide overlay (tray icon stays)");
+        if ui.button("Quit the overlay").clicked() {
+            crate::platform::send_cmd("quit");
+            self.message = "Overlay closed. It comes back with the next AI session.".into();
+        }
         if ui.button("Reset everything to defaults").clicked() {
             self.cfg = Config { start_with_windows: self.cfg.start_with_windows, ..Config::default() };
         }

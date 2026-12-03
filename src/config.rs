@@ -18,6 +18,7 @@ pub enum Corner {
 
 impl Corner {
     pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+    #[cfg_attr(not(windows), allow(dead_code))] // tray menu only
     pub fn label(self) -> &'static str {
         match self {
             Corner::TopLeft => "Top left",
@@ -185,8 +186,7 @@ impl Config {
 /// AppData writes silently redirected into that app's private storage, so a copy
 /// installed from inside it would be invisible to Windows and to other programs.
 pub fn dir() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let d = home.join(".crabwatch");
+    let d = crate::platform::home().join(".crabwatch");
     migrate_once(&d);
     d
 }

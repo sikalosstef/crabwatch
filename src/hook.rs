@@ -54,23 +54,7 @@ fn maybe_launch_overlay(event: &str) {
     }
     let installed = crate::install::installed_exe();
     let exe = if installed.exists() { installed } else { std::env::current_exe().unwrap_or(installed) };
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let spawn = |flags: u32| {
-        Command::new(&exe)
-            .creation_flags(flags)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    };
-    // Leave the agent's job object if allowed, so the overlay outlives the hook.
-    if spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB).is_err() {
-        let _ = spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
+    crate::platform::spawn_detached(&exe);
 }
 
 /// Map Codex / Gemini events and tool names onto Claude Code's, so the rest of
@@ -194,16 +178,11 @@ pub fn statusline() {
     let chain = crate::config::Config::load().chain_statusline;
     if !chain.trim().is_empty() {
         use std::io::Write;
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(mut child) = Command::new("cmd")
-            .arg("/C")
-            .raw_arg(&chain)
+        use std::process::Stdio;
+        if let Ok(mut child) = crate::platform::shell(&chain)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
             if let Some(mut si) = child.stdin.take() {

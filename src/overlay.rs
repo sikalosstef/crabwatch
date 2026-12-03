@@ -85,6 +85,9 @@ struct App {
     timer_ms: u32,
     settings_child: Option<Child>,
     autostart_applied: Option<bool>,
+    /// Card rectangles from the last frame (window-relative px) and the hovered creature.
+    hits: Vec<(i32, i32, i32, i32, usize)>,
+    hover: Option<usize>,
 }
 
 thread_local! {
@@ -172,7 +175,7 @@ fn first_run() {
     }
     let ask = "Crabwatch shows what your Claude Code sessions are doing.\n\n\
                To do that it adds small hooks to ~/.claude/settings.json (a backup is made first) \
-               and copies itself to %LOCALAPPDATA%\\crabwatch. It will also start with Windows.\n\n\
+               and copies itself to %USERPROFILE%\\.crabwatch. It will also start with Windows.\n\n\
                Install now? You can do it later from the tray icon: Settings > Claude Code.";
     let yes = unsafe {
         MessageBoxW(null_mut(), wide(ask).as_ptr(), wide("Crabwatch setup").as_ptr(), MB_YESNO | MB_ICONQUESTION)
@@ -301,6 +304,8 @@ pub fn run() {
             timer_ms: 0,
             settings_child: None,
             autostart_applied: None,
+            hits: Vec::new(),
+            hover: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         start_tray_thread();
@@ -407,6 +412,12 @@ impl App {
         let mut buf = [0u8; 65536];
         while let Ok((n, _)) = self.sock.recv_from(&mut buf) {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) {
+                if v.get("cmd").and_then(|c| c.as_str()) == Some("quit") {
+                    self.cfg.user_quit = true;
+                    self.cfg.save();
+                    unsafe { PostQuitMessage(0) };
+                    continue;
+                }
                 if v.get("cmd").and_then(|c| c.as_str()) == Some("show") {
                     self.cfg.hidden = false;
                     self.cfg.save();
@@ -460,6 +471,7 @@ impl App {
             }
         }
         stage(7);
+        self.update_hover();
         self.present(false);
         stage(0);
         // Slow the frame rate when nothing is moving much.
@@ -469,8 +481,28 @@ impl App {
                     || s.subs.iter().any(|a| a.activity.is_working())
                     || (s.main.activity == Activity::Done && now.duration_since(s.main.since).as_secs() < 8)
             });
+        let busy = busy || self.hover.is_some();
         let fps = if !self.cfg.animations { 1 } else if busy { self.cfg.fps } else { self.cfg.fps.min(4) };
         self.set_timer(1000 / fps.max(1));
+    }
+
+    /// Which creature the mouse is over. Polled from the cursor position, so it works
+    /// even when the overlay is click-through and receives no mouse messages.
+    fn update_hover(&mut self) {
+        if !self.shown || self.drag.is_some() {
+            self.hover = None;
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+        }
+        let (rx, ry) = (pt.x - self.pos.x, pt.y - self.pos.y);
+        self.hover = self
+            .hits
+            .iter()
+            .find(|h| rx >= h.0 && ry >= h.1 && rx < h.0 + h.2 && ry < h.1 + h.3)
+            .map(|h| h.4);
     }
 
     fn set_timer(&mut self, ms: u32) {
@@ -497,7 +529,9 @@ impl App {
                 return;
             }
         }
-        let cv = render::scene(&self.cfg, &views, &self.state.usage, t, true);
+        let hover = self.hover.filter(|i| *i < views.len());
+        let cv = render::scene(&self.cfg, &views, &self.state.usage, t, true, hover);
+        self.hits = cv.hits.clone();
         let (w, h) = (cv.w, cv.h);
         if self.dib.as_ref().map(|d| (d.w, d.h)) != Some((w, h)) {
             self.dib = Dib::new(w, h);

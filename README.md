@@ -1,6 +1,6 @@
 # Crabwatch
 
-A tiny always-on-top pixel-art overlay for AI coding agents on Windows:
+A tiny always-on-top pixel-art overlay for AI coding agents on **Windows, macOS and Linux**:
 **Claude Code** (a crab), **Codex CLI / ChatGPT** (an octopus) and **Gemini CLI** (a cat).
 
 ![crab, octopus and cat](docs/mascots.png)
@@ -12,13 +12,16 @@ One creature per session, plus coloured ones for its subagents. Each one shows:
 - **what problem it is on**: the current task-list step, or the prompt you gave it
 - **progress** through its task list, and **how long** it has been working
 - a flashing border when it is **done**, **asks you something**, needs **permission**, or hits a **usage limit**
+- **hover over a creature** to see its goal and every step of its plan: done, in progress, or still to do
 
 Crabs vanish when nothing is happening and come back as soon as a session does something.
 
 ![every pose](docs/poses.png)
 
-The overlay is about 10 MB of RAM and uses almost no CPU: one layered Win32 window drawn
-in software, written in Rust.
+![hover panel](docs/hover.png)
+
+Written in Rust and drawn in software. On Windows the overlay uses about 10 MB of RAM
+and almost no CPU.
 
 > Unofficial fan project. Not affiliated with or endorsed by Anthropic.
 
@@ -29,26 +32,32 @@ Pick one:
 **A. Ask your AI to do it.** Paste this into Claude Code (terminal or the desktop app's
 Code tab), Codex or Gemini CLI:
 
-> Install Crabwatch from https://github.com/bossrider2006/crabwatch by following the
+> Install Crabwatch from https://github.com/sikalosstef/crabwatch by following the
 > "For AI assistants" section of its README.
 
-**B. One line in PowerShell:**
+**B. One line in a terminal:**
 
 ```powershell
-irm https://raw.githubusercontent.com/bossrider2006/crabwatch/main/install.ps1 | iex
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/sikalosstef/crabwatch/main/install.ps1 | iex
 ```
 
-**C. By hand:** download **`crabwatch.exe`** from the [latest release](../../releases/latest)
+```sh
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/sikalosstef/crabwatch/main/install.sh | sh
+```
+
+**C. By hand (Windows):** download **`crabwatch.exe`** from the [latest release](../../releases/latest)
 and run it. Windows SmartScreen may warn about an unknown app, because the exe isn't
 code-signed. Click **More info → Run anyway**, then answer **Yes** when it asks to install.
 
 Installing:
-- copies the exe to `%USERPROFILE%\.crabwatch\`
+- copies the program to `~/.crabwatch/` (`%USERPROFILE%\.crabwatch\` on Windows)
 - adds observer hooks for every agent it finds, after saving a backup of each file:
   - Claude Code: `~/.claude/settings.json`
   - Codex CLI: `~/.codex/hooks.json`
   - Gemini CLI: `~/.gemini/settings.json`
-- starts Crabwatch with Windows and whenever an agent session starts
+- starts Crabwatch when you log in and whenever an agent session starts
 
 Afterwards, **restart open agent sessions**, because hooks load when a session starts.
 **Codex** asks you to approve new hooks once: run `/hooks` inside Codex.
@@ -56,18 +65,36 @@ Afterwards, **restart open agent sessions**, because hooks load when a session s
 Right-click the tray icon for options, or open **Settings** to pick the screen, corner,
 size, opacity and more. The settings take effect immediately.
 
-To uninstall, go to tray → Settings → Claude Code → **Remove hooks**, quit from the tray,
-and delete `%USERPROFILE%\.crabwatch`.
+To uninstall, go to Settings → Claude Code → **Remove hooks**, quit the overlay, and delete
+`~/.crabwatch`.
+
+### macOS and Linux
+
+Everything matches Windows, with these differences:
+- There is no tray icon. Open the settings with `~/.crabwatch/crabwatch settings`, or turn
+  click-through off and double-click the overlay. **Quit the overlay** is in Settings →
+  Behaviour.
+- The hover panel needs click-through **off**, because a click-through window gets no mouse
+  position on these systems.
+- Linux runs it through X11 or XWayland: pure Wayland doesn't let apps place their windows
+  or keep them on top.
+- The Mac and Linux builds compile on GitHub for every release but haven't been tested on
+  real machines yet. Reports welcome.
 
 ## For AI assistants
 
-Steps to install Crabwatch for the user on Windows. Run them in PowerShell, ask the
-user before downloading, and report each result.
+Steps to install Crabwatch for the user. Ask the user before downloading, and report each
+result.
+
+**macOS / Linux:** run `curl -fsSL https://raw.githubusercontent.com/sikalosstef/crabwatch/main/install.sh | sh`,
+then check that `~/.crabwatch/crabwatch` exists and a `crabwatch` process is running.
+
+**Windows** (PowerShell):
 
 1. Download the latest release exe:
    ```powershell
    $tmp = Join-Path $env:TEMP 'crabwatch-setup.exe'
-   Invoke-WebRequest https://github.com/bossrider2006/crabwatch/releases/latest/download/crabwatch.exe -OutFile $tmp -UseBasicParsing
+   Invoke-WebRequest https://github.com/sikalosstef/crabwatch/releases/latest/download/crabwatch.exe -OutFile $tmp -UseBasicParsing
    ```
 2. Stop any running copy and install. This copies the exe to `%USERPROFILE%\.crabwatch`
    and adds hooks to the agents' config files (backups are written next to them):

@@ -1,4 +1,4 @@
-//! Installing = copy the exe to %USERPROFILE%\.crabwatch and register an observer hook
+//! Installing = copy the exe to ~/.crabwatch and register an observer hook
 //! for each lifecycle event of every supported coding agent that is present:
 //!   Claude Code  ~/.claude/settings.json   (crab)
 //!   Codex CLI    ~/.codex/hooks.json       (octopus)
@@ -15,11 +15,11 @@ pub fn install_dir() -> PathBuf {
 }
 
 pub fn installed_exe() -> PathBuf {
-    install_dir().join("crabwatch.exe")
+    install_dir().join(crate::platform::EXE_NAME)
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    crate::platform::home()
 }
 
 /// One coding agent we can hook into.
@@ -288,6 +288,7 @@ pub fn install() -> Result<String, String> {
     cfg.asked_install = true;
     cfg.start_with_windows = true;
     cfg.save();
+    crate::platform::set_autostart(true, &target);
 
     let mut msg = format!("Installed to {}\n{}\n", target.display(), lines.join("\n"));
     msg += "Restart open sessions so they load the hooks.";
@@ -305,7 +306,7 @@ pub fn uninstall() -> Result<String, String> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        crate::win::set_autostart(false, &exe);
+        crate::platform::set_autostart(false, &exe);
     }
     Ok(if removed.is_empty() {
         "No crabwatch hooks were installed.".into()

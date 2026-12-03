@@ -1,9 +1,10 @@
 #![windows_subsystem = "windows"]
-//! Crabwatch — pixel-crab overlay for Claude Code.
+//! Crabwatch: pixel-art status overlay for Claude Code, Codex CLI and Gemini CLI
+//! (Windows, macOS, Linux).
 //!
 //!   crabwatch              run the overlay (tray icon + always-on-top crabs)
 //!   crabwatch settings     open the settings window
-//!   crabwatch install      copy to %LOCALAPPDATA%\crabwatch and add Claude Code hooks
+//!   crabwatch install      copy to ~/.crabwatch and add hooks for every agent found
 //!   crabwatch uninstall    remove the hooks
 //!   crabwatch hook         (called by Claude Code) forward one hook event
 //!   crabwatch simulate     send a fake session to the overlay for testing
@@ -12,16 +13,24 @@
 mod config;
 mod hook;
 mod install;
+#[cfg(windows)]
 mod overlay;
+#[cfg(not(windows))]
+#[path = "overlay_egui.rs"]
+mod overlay;
+mod platform;
 mod render;
 mod settings_ui;
 mod state;
+#[cfg(windows)]
 mod win;
 
 use serde_json::json;
 use std::time::Duration;
 
+/// GUI-subsystem exe on Windows: reattach to the terminal so install/preview can print.
 fn attach_console() {
+    #[cfg(windows)]
     unsafe {
         windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
     }
@@ -175,7 +184,8 @@ fn preview(out: &str, t: f32) {
         five: Some(state::Window { used: 62.0, resets_at: now + 7800 }),
         week: Some(state::Window { used: 81.0, resets_at: now + 3 * 86400 }),
     };
-    let cv = render::scene(&cfg, &views, &usage, t, true);
+    let hover = std::env::var("CRAB_HOVER").ok().and_then(|s| s.parse::<usize>().ok());
+    let cv = render::scene(&cfg, &views, &usage, t, true, hover);
     let mut px = vec![0u32; (cv.w * cv.h) as usize];
     cv.to_premul(&mut px);
     // composite on the reference's beige so it is easy to judge

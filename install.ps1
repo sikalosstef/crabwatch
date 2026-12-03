@@ -1,12 +1,12 @@
 # Crabwatch installer for Windows.
-#   irm https://raw.githubusercontent.com/bossrider2006/crabwatch/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/sikalosstef/crabwatch/main/install.ps1 | iex
 #
 # Downloads the latest crabwatch.exe from GitHub Releases, installs it to
 # %USERPROFILE%\.crabwatch, adds observer hooks for Claude Code (and Codex / Gemini CLI
 # if they are installed), then starts the overlay.
 
 $ErrorActionPreference = 'Stop'
-$url = 'https://github.com/bossrider2006/crabwatch/releases/latest/download/crabwatch.exe'
+$url = 'https://github.com/sikalosstef/crabwatch/releases/latest/download/crabwatch.exe'
 $tmp = Join-Path $env:TEMP 'crabwatch-setup.exe'
 
 Write-Host 'Downloading Crabwatch...'
