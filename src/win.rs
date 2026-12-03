@@ -6,6 +6,35 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Registry::*;
 
+/// Dark context menus. Windows only exposes this through unnamed uxtheme.dll exports
+/// (ordinals 133/135/136, Windows 10 1903+), the same ones Explorer and Notepad++ use.
+/// On older systems the calls are skipped and menus stay light.
+pub fn dark_menus(owner: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type AllowDarkModeForWindow = unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+    unsafe {
+        let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+        if lib.is_null() {
+            return;
+        }
+        let ord = |n: usize| GetProcAddress(lib, n as *const u8);
+        if let Some(f) = ord(135) {
+            let f: SetPreferredAppMode = std::mem::transmute(f);
+            f(2); // ForceDark
+        }
+        if let Some(f) = ord(133) {
+            let f: AllowDarkModeForWindow = std::mem::transmute(f);
+            f(owner, 1);
+        }
+        if let Some(f) = ord(136) {
+            let f: FlushMenuThemes = std::mem::transmute(f);
+            f();
+        }
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

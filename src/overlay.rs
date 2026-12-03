@@ -304,6 +304,7 @@ pub fn run() {
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         start_tray_thread();
+        win::dark_menus(host);
         with_app(|app| {
             app.tray(NIM_ADD);
             app.apply_config();
@@ -726,75 +727,95 @@ impl App {
             let sep = |menu: HMENU| {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
             };
+            let plain = |menu: HMENU, id: usize, text: &str| {
+                AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
+            };
             let c = &self.cfg;
-            AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(&self.tip).as_ptr());
+
+            // header: name, version and what's going on
+            let status = self.tip.strip_prefix("Crabwatch - ").unwrap_or(&self.tip);
+            let head = format!("Crabwatch {}   \u{00B7}   {}", env!("CARGO_PKG_VERSION"), status);
+            AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(&head).as_ptr());
+            sep(m);
+            plain(m, ID_HIDE, if c.hidden { "Show overlay" } else { "Hide overlay" });
+            plain(m, ID_SETTINGS, "Settings\u{2026}");
             sep(m);
 
-            let mon = sub(m, "Screen");
+            // Position
+            let pos = sub(m, "Position");
+            let mon = sub(pos, "Screen");
             for (i, mo) in self.monitors.iter().enumerate() {
                 add(mon, ID_MONITOR + i, &mo.label(i), c.monitor == i);
             }
-            let cor = sub(m, "Corner");
+            let cor = sub(pos, "Corner");
             for (i, k) in Corner::ALL.iter().enumerate() {
                 add(cor, ID_CORNER + i, k.label(), c.corner == *k);
             }
-            add(m, ID_TASKBAR, "Stay above taskbar", c.avoid_taskbar);
-            let lay = sub(m, "Layout");
-            add(lay, ID_LAYOUT_H, "Horizontal row", c.layout == Layout::Horizontal);
-            add(lay, ID_LAYOUT_V, "Vertical column", c.layout == Layout::Vertical);
-            sep(m);
-            let op = sub(m, "Opacity");
-            for (i, o) in OPACITIES.iter().enumerate() {
-                add(op, ID_OPACITY + i, &format!("{}%", o), c.opacity == *o);
-            }
-            let bg = sub(m, "Card background");
-            for (i, b) in BACKGROUNDS.iter().enumerate() {
-                let label = if *b == 0 { "Off (crabs only)".to_string() } else { format!("{}%", b) };
-                add(bg, ID_BG + i, &label, c.background == *b);
-            }
-            let sc = sub(m, "Size");
+            sep(pos);
+            add(pos, ID_LAYOUT_H, "Side by side", c.layout == Layout::Horizontal);
+            add(pos, ID_LAYOUT_V, "Stacked", c.layout == Layout::Vertical);
+            sep(pos);
+            add(pos, ID_TASKBAR, "Keep above the taskbar", c.avoid_taskbar);
+
+            // Appearance
+            let look = sub(m, "Appearance");
+            let sc = sub(look, "Size");
             for (i, s) in SCALES.iter().enumerate() {
-                add(sc, ID_SCALE + i, &format!("{}x", s), (c.scale - s).abs() < 0.01);
+                add(sc, ID_SCALE + i, &format!("{s}\u{00D7}"), (c.scale - s).abs() < 0.01);
             }
-            let ts = sub(m, "Text size");
+            let ts = sub(look, "Text size");
             for (i, t) in TEXT_SIZES.iter().enumerate() {
                 let label = match *t {
-                    40 => "Tiny".to_string(),
-                    50 => "Small".to_string(),
-                    60 => "Medium (default)".to_string(),
-                    75 => "Large".to_string(),
-                    100 => "Huge (old size)".to_string(),
-                    _ => format!("{}%", t),
+                    40 => "Tiny",
+                    50 => "Small",
+                    60 => "Medium",
+                    75 => "Large",
+                    _ => "Huge",
                 };
-                add(ts, ID_TEXT + i, &label, c.text_size == *t);
+                add(ts, ID_TEXT + i, label, c.text_size == *t);
             }
-            sep(m);
-            add(m, ID_CLICK, "Click-through", c.click_through);
-            add(m, ID_ANIM, "Animations", c.animations);
-            add(m, ID_SUBS, "Show subagents", c.show_subagents);
-            add(m, ID_LABELS, "Show names && status", c.show_labels);
-            add(m, ID_DETAIL, "Show file / command", c.show_detail);
-            add(m, ID_TASK, "Show what each agent is working on", c.show_task);
-            add(m, ID_TIMER, "Show timer && progress", c.show_timer);
-            add(m, ID_USAGE, "Show usage limits (5h, weekly)", c.show_usage);
-            let q = sub(m, "Hide when nothing happens");
+            let op = sub(look, "Opacity");
+            for (i, o) in OPACITIES.iter().enumerate() {
+                add(op, ID_OPACITY + i, &format!("{o}%"), c.opacity == *o);
+            }
+            let bg = sub(look, "Card background");
+            for (i, b) in BACKGROUNDS.iter().enumerate() {
+                let label = if *b == 0 { "None".to_string() } else { format!("{b}%") };
+                add(bg, ID_BG + i, &label, c.background == *b);
+            }
+            sep(look);
+            add(look, ID_ANIM, "Animations", c.animations);
+            add(look, ID_DEMO, "Preview every pose", c.demo);
+
+            // Show
+            let show = sub(m, "Show");
+            add(show, ID_LABELS, "Name && status", c.show_labels);
+            add(show, ID_DETAIL, "File / command", c.show_detail);
+            add(show, ID_TASK, "Current task", c.show_task);
+            add(show, ID_TIMER, "Timer && progress", c.show_timer);
+            add(show, ID_SUBS, "Subagents", c.show_subagents);
+            add(show, ID_USAGE, "Usage limits", c.show_usage);
+
+            // Behaviour
+            let beh = sub(m, "Behaviour");
+            let q = sub(beh, "Hide when idle");
             for (i, s) in QUIET.iter().enumerate() {
                 let label = match *s {
                     0 => "Never".to_string(),
-                    s if s < 60 => format!("After {} s", s),
+                    s if s < 60 => format!("After {s} s"),
                     s => format!("After {} min", s / 60),
                 };
                 add(q, ID_QUIET + i, &label, c.hide_idle_after_s == *s);
             }
-            add(m, ID_DEMO, "Demo (show every pose)", c.demo);
+            add(beh, ID_CLICK, "Click-through", c.click_through);
+            sep(beh);
+            add(beh, ID_AUTOSTART, "Start with Windows", c.start_with_windows);
+            add(beh, ID_AUTOLAUNCH, "Start with AI sessions", c.auto_launch);
+            sep(beh);
+            plain(beh, ID_RESET, "Reset to defaults");
+
             sep(m);
-            add(m, ID_HIDE, "Hide overlay", c.hidden);
-            add(m, ID_AUTOSTART, "Start with Windows", c.start_with_windows);
-            add(m, ID_AUTOLAUNCH, "Start when an AI session starts", c.auto_launch);
-            add(m, ID_RESET, "Reset to defaults", false);
-            add(m, ID_SETTINGS, "Settings...", false);
-            sep(m);
-            add(m, ID_QUIT, "Quit", false);
+            plain(m, ID_QUIT, "Quit");
             m
         }
     }
