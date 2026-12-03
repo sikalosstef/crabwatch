@@ -125,7 +125,7 @@ impl eframe::App for SettingsApp {
                     (Tab::Position, "Position"),
                     (Tab::Look, "Look"),
                     (Tab::Behaviour, "Behaviour"),
-                    (Tab::Claude, "Claude Code"),
+                    (Tab::Claude, "Agents"),
                 ] {
                     let sel = self.tab == t;
                     let text = RichText::new(name).size(15.0);
@@ -305,19 +305,32 @@ impl SettingsApp {
     }
 
     fn claude_tab(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Hooks");
+        section(ui, "Agents");
         ui.label(
-            "Crabwatch learns what your coding agents are doing through hooks: Claude Code \
-             (~/.claude/settings.json, crab), Codex CLI (~/.codex/hooks.json, octopus) and \
-             Gemini CLI (~/.gemini/settings.json, cat). Installing adds them for every agent \
-             found on this PC. They only send a tiny local UDP message and never block the agent.",
+            "Each coding agent tells Crabwatch what it's doing through hooks in its own config \
+             file. They only send a tiny local message and never block the agent.",
         );
-        let (txt, col) = if self.hooks {
-            ("Installed", Color32::from_rgb(0x6B, 0xE0, 0x7B))
-        } else {
-            ("Not installed", Color32::from_rgb(0xFF, 0xA0, 0x40))
-        };
-        ui.label(RichText::new(format!("Status: {txt}")).strong().color(col));
+        let green = Color32::from_rgb(0x6B, 0xE0, 0x7B);
+        let orange = Color32::from_rgb(0xFF, 0xA0, 0x40);
+        let grey = Color32::from_gray(150);
+        egui::Grid::new("agents").num_columns(3).spacing([14.0, 6.0]).show(ui, |ui| {
+            for a in install::statuses() {
+                ui.label(RichText::new(a.name).strong());
+                ui.label(RichText::new(a.mascot).color(Color32::from_gray(190)));
+                let (txt, col) = match (a.present, a.installed) {
+                    (_, true) => ("connected".to_string(), green),
+                    (true, false) => ("found, not connected: press Install".to_string(), orange),
+                    (false, false) => (format!("not on this PC (no {})", a.dir), grey),
+                };
+                ui.label(RichText::new(txt).color(col));
+                ui.end_row();
+            }
+        });
+        tip(
+            ui,
+            "ChatGPT's website and app can't be watched, only its coding agent, Codex CLI. \
+             Installed Codex or Gemini CLI later? Press Install again to connect it.",
+        );
         ui.horizontal(|ui| {
             if ui.button(if self.hooks { "Reinstall hooks" } else { "Install hooks" }).clicked() {
                 self.message = install::install().unwrap_or_else(|e| format!("Failed: {e}"));
@@ -328,7 +341,7 @@ impl SettingsApp {
                 self.hooks = install::hooks_installed();
             }
         });
-        tip(ui, "Hooks load when a Claude Code session starts, so restart open sessions after installing.");
+        tip(ui, "Hooks load when a session starts, so restart open sessions after installing.");
 
         section(ui, "Test");
         if ui.button("Send a fake session (60 s)").clicked() {

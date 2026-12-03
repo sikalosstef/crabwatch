@@ -62,7 +62,7 @@ const CLAUDE: Agent = Agent {
 };
 
 const CODEX: Agent = Agent {
-    name: "Codex CLI",
+    name: "Codex CLI (ChatGPT)",
     src: "codex",
     needs_dir: Some(".codex"),
     file: &[".codex", "hooks.json"],
@@ -174,6 +174,40 @@ fn strip(hooks: &mut Map<String, Value>) {
         }
     }
     hooks.retain(|_, g| g.as_array().map(|a| !a.is_empty()).unwrap_or(true));
+}
+
+pub struct AgentStatus {
+    pub name: &'static str,
+    pub mascot: &'static str,
+    /// the folder whose presence means the agent is installed, e.g. "~/.codex"
+    pub dir: String,
+    pub present: bool,
+    pub installed: bool,
+}
+
+/// Per agent: is it on this PC, and are our hooks in its config?
+pub fn statuses() -> Vec<AgentStatus> {
+    AGENTS
+        .iter()
+        .map(|a| {
+            let installed = read_json(&a.path())
+                .ok()
+                .and_then(|v| v.get("hooks").cloned())
+                .map(|h| h.to_string().contains(MARKER))
+                .unwrap_or(false);
+            AgentStatus {
+                name: a.name,
+                mascot: match a.src {
+                    "codex" => "octopus",
+                    "gemini" => "cat",
+                    _ => "crab",
+                },
+                dir: format!("~/{}", a.needs_dir.unwrap_or(a.file[0])),
+                present: a.present(),
+                installed,
+            }
+        })
+        .collect()
 }
 
 pub fn hooks_installed() -> bool {
