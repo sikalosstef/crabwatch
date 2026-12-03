@@ -1,4 +1,4 @@
-﻿//! `crabwatch settings` â€” translucent settings window (separate process, so the
+//! `crabwatch settings` â€” translucent settings window (separate process, so the
 //! overlay itself never loads a GPU/UI stack). Every change is written to
 //! config.json and the running overlay applies it within a second.
 
@@ -70,7 +70,7 @@ pub fn run() {
 }
 
 fn crab_icon() -> egui::IconData {
-    let cv = crate::render::icon(64);
+    let cv = crate::render::app_icon(64);
     let rgba = cv
         .px
         .iter()

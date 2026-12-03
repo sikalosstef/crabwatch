@@ -63,6 +63,24 @@ fn main() {
             }
         }
         Some("simulate") => simulate(),
+        Some("make-icon") => {
+            // Developer tool: regenerate assets/crabwatch.ico (+ a PNG for the README).
+            attach_console();
+            let out = args.get(1).cloned().unwrap_or_else(|| "assets/crabwatch.ico".into());
+            let sizes = [16, 24, 32, 48, 64, 128, 256];
+            // 256 px as PNG, smaller sizes as classic 32-bit bitmaps (what every Windows
+            // component can read).
+            let images: Vec<(i32, Vec<u8>)> = sizes
+                .iter()
+                .map(|&s| {
+                    let cv = render::app_icon(s);
+                    (s, if s >= 256 { png_rgba(&cv) } else { ico_dib(&cv) })
+                })
+                .collect();
+            let _ = std::fs::write(&out, ico(&images));
+            let _ = std::fs::write(std::path::Path::new(&out).with_extension("png"), png_rgba(&render::app_icon(256)));
+            println!("wrote {out}");
+        }
         Some("preview") => {
             attach_console();
             let out = args.get(1).cloned().unwrap_or_else(|| "crabwatch-preview.png".into());
@@ -202,8 +220,61 @@ fn preview(out: &str, t: f32) {
     let _ = std::fs::write(out, png(w, h, &rgb));
 }
 
+/// Canvas (straight-alpha ARGB) -> RGBA PNG.
+fn png_rgba(cv: &render::Canvas) -> Vec<u8> {
+    let rgba: Vec<u8> = cv.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
+    png_raw(cv.w as u32, cv.h as u32, &rgba, 4)
+}
+
+/// One ICO entry as a 32-bit BGRA DIB (bottom-up, double height, empty AND mask).
+fn ico_dib(cv: &render::Canvas) -> Vec<u8> {
+    let (w, h) = (cv.w as u32, cv.h as u32);
+    let mask_row = w.div_ceil(32) * 4;
+    let mut out = Vec::new();
+    for v in [40u32, w, h * 2] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    for v in [0u32, w * h * 4 + mask_row * h, 0, 0, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let p = cv.px[(y * w + x) as usize];
+            out.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8, (p >> 24) as u8]);
+        }
+    }
+    out.extend(std::iter::repeat(0u8).take((mask_row * h) as usize));
+    out
+}
+
+/// ICO file; entries are PNG (256 px) or DIB data.
+fn ico(images: &[(i32, Vec<u8>)]) -> Vec<u8> {
+    let mut out = vec![0, 0, 1, 0];
+    out.extend_from_slice(&(images.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * images.len() as u32;
+    for (size, data) in images {
+        let d = if *size >= 256 { 0 } else { *size as u8 };
+        out.extend_from_slice(&[d, d, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += data.len() as u32;
+    }
+    for (_, data) in images {
+        out.extend_from_slice(data);
+    }
+    out
+}
+
 /// Minimal PNG encoder (stored/uncompressed deflate) for previews.
 fn png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+    png_raw(w, h, rgb, 3)
+}
+
+fn png_raw(w: u32, h: u32, rgb: &[u8], bpp: usize) -> Vec<u8> {
     fn crc(data: &[u8]) -> u32 {
         let mut c = 0xFFFF_FFFFu32;
         for &b in data {
@@ -224,7 +295,7 @@ fn png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let mut raw = Vec::new();
     for y in 0..h as usize {
         raw.push(0);
-        raw.extend_from_slice(&rgb[y * w as usize * 3..(y + 1) * w as usize * 3]);
+        raw.extend_from_slice(&rgb[y * w as usize * bpp..(y + 1) * w as usize * bpp]);
     }
     let mut z = vec![0x78, 0x01];
     let (mut a, mut b) = (1u32, 0u32);
@@ -244,7 +315,7 @@ fn png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&w.to_be_bytes());
     ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    ihdr.extend_from_slice(&[8, if bpp == 4 { 6 } else { 2 }, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);

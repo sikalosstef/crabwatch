@@ -1734,6 +1734,85 @@ fn draw_panel(cv: &mut Canvas, x: i32, y: i32, p: &Panel, v: &CrabView, cfg: &Co
     }
 }
 
+/// The application icon: a dark rounded tile with the pixel crab and a small
+/// three-colour status bar (crab / octopus / cat). Sizes under 32 px use the plain
+/// crab, which stays readable when that small.
+pub fn app_icon(size: i32) -> Canvas {
+    if size < 32 {
+        return icon(size);
+    }
+    let mut out = Canvas::new(size, size);
+    // rounded tile with a soft vertical gradient; edges antialiased by 4x4 supersampling
+    let r = size as f32 * 0.19;
+    let n = size as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let mut cover = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let px = x as f32 + (sx as f32 + 0.5) / 4.0;
+                    let py = y as f32 + (sy as f32 + 0.5) / 4.0;
+                    let cx = px.clamp(r, n - r);
+                    let cy = py.clamp(r, n - r);
+                    if (px - cx).powi(2) + (py - cy).powi(2) <= r * r {
+                        cover += 1;
+                    }
+                }
+            }
+            if cover == 0 {
+                continue;
+            }
+            let t = y as f32 / n;
+            let lerp = |a: f32, b: f32| (a + (b - a) * t) as u32;
+            let c = (lerp(0x33 as f32, 0x17 as f32) << 16) | (lerp(0x37 as f32, 0x19 as f32) << 8) | lerp(0x41 as f32, 0x1E as f32);
+            let a = (cover * 255 / 16) as u32;
+            out.px[(y * size + x) as usize] = (a << 24) | c;
+        }
+    }
+    // thin highlight along the top edge
+    let rim = alpha(rgb(0xFFFFFF), 0.10);
+    for x in (r as i32)..(size - r as i32) {
+        out.raw(x, (size as f32 * 0.02).max(1.0) as i32, rim);
+    }
+
+    // pixel crab, integer-scaled and centred a little above the middle
+    let mut sprite = Canvas::new(CRAB_W, CRAB_H);
+    let v = CrabView {
+        label: String::new(),
+        activity: Activity::Idle,
+        phase: 0.0,
+        elapsed: None,
+        tasks: (0, 0),
+        color: 0,
+        sub: false,
+        first_of_group: true,
+        task: String::new(),
+        detail: String::new(), mascot: 0, goal: String::new(), steps: Vec::new(),
+    };
+    draw_crab(&mut sprite, 0, 0, &v, 0.0, false, false);
+    let (bx, by, bw, bh) = (6, 14, 20, 11); // crab bounding box in the sprite
+    let k = ((size as f32 * 0.70) / bw as f32).floor().max(1.0) as i32;
+    let ox = (size - bw * k) / 2;
+    let oy = (size as f32 * 0.40) as i32 - bh * k / 2;
+    for sy in 0..bh {
+        for sx in 0..bw {
+            let p = sprite.px[((by + sy) * sprite.w + bx + sx) as usize];
+            if p >> 24 != 0 {
+                out.raw_rect(ox + sx * k, oy + sy * k, k, k, p);
+            }
+        }
+    }
+    // status bar: crab orange, octopus green, cat periwinkle
+    let bar_y = oy + bh * k + (size as f32 * 0.09) as i32;
+    let bar_h = ((size as f32 * 0.06) as i32).max(2);
+    let seg = (bw * k) / 3;
+    let gap = (size / 64).max(1);
+    for (i, c) in [0xD97757u32, 0x34B98F, 0x7D8CF2].iter().enumerate() {
+        out.raw_rect(ox + i as i32 * seg + gap, bar_y, seg - 2 * gap, bar_h, rgb(*c));
+    }
+    out
+}
+
 /// Crab head for the tray icon (32x32, straight alpha).
 pub fn icon(size: i32) -> Canvas {
     let mut big = Canvas::new(CRAB_W, CRAB_W);

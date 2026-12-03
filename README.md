@@ -1,7 +1,19 @@
-# Crabwatch
+<p align="center">
+  <img src="assets/crabwatch.png" width="112" alt="Crabwatch icon">
+</p>
 
-A tiny always-on-top pixel-art overlay for AI coding agents on **Windows, macOS and Linux**:
-**Claude Code** (a crab), **Codex CLI / ChatGPT** (an octopus) and **Gemini CLI** (a cat).
+<h1 align="center">Crabwatch</h1>
+
+<p align="center">
+  A tiny always-on-top pixel-art overlay that shows what your AI coding agents are doing.<br>
+  <b>Claude Code</b> (crab) &middot; <b>Codex CLI / ChatGPT</b> (octopus) &middot; <b>Gemini CLI</b> (cat)
+</p>
+
+<p align="center">
+  <a href="https://github.com/sikalosstef/crabwatch/releases/latest"><img src="https://img.shields.io/github/v/release/sikalosstef/crabwatch?color=D97757&label=download" alt="latest release"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-34B98F" alt="platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7D8CF2" alt="MIT license"></a>
+</p>
 
 ![crab, octopus and cat](docs/mascots.png)
 
@@ -190,6 +202,7 @@ cargo build --release
 | `crabwatch install` / `uninstall` | add / remove the Claude Code hooks |
 | `crabwatch simulate` | play a fake 60 s session on the overlay |
 | `crabwatch preview out.png` | render every pose to a PNG |
+| `crabwatch make-icon assets/crabwatch.ico` | regenerate the app icon |
 
 Pushing a `v*` tag builds `crabwatch.exe` on GitHub Actions and attaches it to a release.
 
